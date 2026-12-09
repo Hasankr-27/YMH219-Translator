@@ -5,6 +5,8 @@ namespace YMH219_Translator
     public partial class Form1 : Form
     {
         private readonly CeviriServisi servis = new CeviriServisi();
+        private readonly GecmisYoneticisi gecmis = new GecmisYoneticisi();
+        private SesliOkuyucu? okuyucu;
 
         private readonly ComboBox cmbKaynak;
         private readonly ComboBox cmbHedef;
@@ -14,7 +16,11 @@ namespace YMH219_Translator
         private readonly Label lblKarakter;
         private readonly Button btnCevir;
         private readonly Button btnKopyala;
+        private readonly Button btnOku;
         private readonly Button btnTemizle;
+        private readonly GroupBox grpGecmis;
+        private readonly ListBox lstGecmis;
+        private readonly Button btnGecmisTemizle;
         private readonly Label lblDurum;
 
         public Form1()
@@ -22,7 +28,7 @@ namespace YMH219_Translator
             InitializeComponent();
 
             Text = "Çeviri Uygulaması";
-            ClientSize = new Size(780, 460);
+            ClientSize = new Size(780, 650);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             Font = new Font("Segoe UI", 10);
@@ -48,8 +54,8 @@ namespace YMH219_Translator
                 cmbKaynak.Items.Add(dil);
                 cmbHedef.Items.Add(dil);
             }
-            cmbKaynak.SelectedIndex = 0;   // Türkçe
-            cmbHedef.SelectedIndex = 1;    // İngilizce
+            cmbKaynak.SelectedIndex = 0;
+            cmbHedef.SelectedIndex = 1;
 
             // ----- Metin kutuları -----
             txtKaynak = new TextBox
@@ -87,14 +93,29 @@ namespace YMH219_Translator
                 Size = new Size(360, 45),
                 Font = new Font("Segoe UI", 11, FontStyle.Bold)
             };
-            btnKopyala = new Button { Text = "📋 Kopyala", Location = new Point(400, 355), Size = new Size(175, 45) };
-            btnTemizle = new Button { Text = "Temizle", Location = new Point(585, 355), Size = new Size(175, 45) };
+            btnKopyala = new Button { Text = "📋 Kopyala", Location = new Point(400, 355), Size = new Size(115, 45) };
+            btnOku = new Button { Text = "🔊 Oku", Location = new Point(525, 355), Size = new Size(115, 45) };
+            btnTemizle = new Button { Text = "Temizle", Location = new Point(650, 355), Size = new Size(110, 45) };
+
+            // ----- Geçmiş -----
+            grpGecmis = new GroupBox { Text = "Çeviri Geçmişi (0)", Location = new Point(20, 410), Size = new Size(740, 185) };
+            lstGecmis = new ListBox { Location = new Point(10, 25), Size = new Size(600, 150) };
+            btnGecmisTemizle = new Button { Text = "🗑 Geçmişi\nTemizle", Location = new Point(620, 25), Size = new Size(110, 55) };
+            var lblIpucu = new Label
+            {
+                Text = "Tıklayınca çeviri\ntekrar açılır.",
+                AutoSize = true,
+                Location = new Point(620, 90),
+                ForeColor = Color.DimGray,
+                Font = new Font("Segoe UI", 8)
+            };
+            grpGecmis.Controls.AddRange(new Control[] { lstGecmis, btnGecmisTemizle, lblIpucu });
 
             // ----- Durum çubuğu -----
             lblDurum = new Label
             {
                 AutoSize = false,
-                Location = new Point(20, 415),
+                Location = new Point(20, 605),
                 Size = new Size(740, 30),
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = Color.White,
@@ -104,14 +125,19 @@ namespace YMH219_Translator
             Controls.AddRange(new Control[]
             {
                 lblKaynak, cmbKaynak, btnDegistir, lblHedef, cmbHedef,
-                txtKaynak, txtHedef, lblKarakter, btnCevir, btnKopyala, btnTemizle, lblDurum
+                txtKaynak, txtHedef, lblKarakter,
+                btnCevir, btnKopyala, btnOku, btnTemizle,
+                grpGecmis, lblDurum
             });
 
             // ----- Olaylar -----
             btnCevir.Click += async (s, e) => await CevirAsync();
             btnDegistir.Click += (s, e) => DilleriDegistir();
             btnKopyala.Click += (s, e) => Kopyala();
+            btnOku.Click += (s, e) => SesliOku();
             btnTemizle.Click += (s, e) => Temizle();
+            btnGecmisTemizle.Click += (s, e) => GecmisiTemizle();
+            lstGecmis.SelectedIndexChanged += (s, e) => GecmistenAc();
             txtKaynak.TextChanged += (s, e) =>
                 lblKarakter.Text = $"{txtKaynak.TextLength} / {CeviriServisi.MaksimumUzunluk}";
 
@@ -124,15 +150,21 @@ namespace YMH219_Translator
                 }
             };
 
-            Durum("Hazır. Metni yazıp Çevir'e basın.", Color.SlateGray);
+            FormClosed += (s, e) => okuyucu?.Dispose();
+
+            SesliOkuyucuyuBaslat();
+            GecmisiYukle();
         }
+
+        // ================= Çeviri =================
 
         private async Task CevirAsync()
         {
-            if (!btnCevir.Enabled) return;   // önceki istek bitmeden tekrar basılmasın
+            if (!btnCevir.Enabled) return;
 
             var kaynak = (Dil)cmbKaynak.SelectedItem!;
             var hedef = (Dil)cmbHedef.SelectedItem!;
+            string metin = txtKaynak.Text.Trim();
 
             btnCevir.Enabled = false;
             Durum("⏳ Çevriliyor...", Color.DarkOrange);
@@ -140,20 +172,24 @@ namespace YMH219_Translator
 
             try
             {
-                // await: istek sürerken pencere donmaz
-                string sonuc = await servis.CevirAsync(txtKaynak.Text.Trim(), kaynak.Kod, hedef.Kod);
-
+                string sonuc = await servis.CevirAsync(metin, kaynak.Kod, hedef.Kod);
                 txtHedef.Text = sonuc;
-                Durum($"✓ {kaynak.Ad} → {hedef.Ad} çevrildi ({sure.ElapsedMilliseconds} ms)", Color.SeaGreen);
+
+                // Geçmişe ekle ve dosyaya kaydet
+                gecmis.Ekle(kaynak.Kod, hedef.Kod, metin, sonuc);
+                GecmisListesiniYenile();
+                bool kaydedildi = GecmisiKaydet();
+
+                Durum($"✓ {kaynak.Ad} → {hedef.Ad} çevrildi ({sure.ElapsedMilliseconds} ms)" +
+                      (kaydedildi ? "" : "  •  geçmiş dosyaya yazılamadı!"),
+                      kaydedildi ? Color.SeaGreen : Color.DarkOrange);
             }
             catch (ArgumentException ex)
             {
-                // Kullanıcı girdisi hatası: boş metin, aynı dil...
                 Durum("⚠ " + ex.Message, Color.DarkOrange);
             }
             catch (CeviriException ex)
             {
-                // Ağ / servis hatası
                 Durum("✖ " + ex.Message, Color.Firebrick);
                 MessageBox.Show(ex.Message, "Çeviri Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -169,7 +205,6 @@ namespace YMH219_Translator
             cmbKaynak.SelectedIndex = cmbHedef.SelectedIndex;
             cmbHedef.SelectedIndex = kaynakIndex;
 
-            // Çeviri varsa metinleri de yer değiştir
             if (txtHedef.TextLength > 0)
             {
                 string gecici = txtKaynak.Text;
@@ -194,16 +229,151 @@ namespace YMH219_Translator
 
         private void Temizle()
         {
+            okuyucu?.Durdur();
             txtKaynak.Clear();
             txtHedef.Clear();
+            lstGecmis.ClearSelected();
             txtKaynak.Focus();
             Durum("Temizlendi.", Color.SlateGray);
         }
+
+        // ================= Sesli okuma =================
+
+        private void SesliOkuyucuyuBaslat()
+        {
+            try
+            {
+                okuyucu = new SesliOkuyucu();
+                okuyucu.DurumDegisti += () => RunOnUi(() =>
+                    btnOku.Text = okuyucu.Okuyor ? "⏹ Durdur" : "🔊 Oku");
+            }
+            catch (Exception)
+            {
+                okuyucu = null;
+                btnOku.Enabled = false;   // ses aygıtı yoksa butonu kapat, program yine çalışsın
+            }
+        }
+
+        private void SesliOku()
+        {
+            if (okuyucu == null) return;
+
+            if (okuyucu.Okuyor)
+            {
+                okuyucu.Durdur();
+                return;
+            }
+
+            var hedef = (Dil)cmbHedef.SelectedItem!;
+            try
+            {
+                bool uygunSesVar = okuyucu.Oku(txtHedef.Text, hedef.Kod);
+                Durum(uygunSesVar
+                        ? $"🔊 {hedef.Ad} okunuyor..."
+                        : $"🔊 Bilgisayarda {hedef.Ad} ses yüklü değil, varsayılan sesle okunuyor.",
+                      Color.SteelBlue);
+            }
+            catch (ArgumentException ex)
+            {
+                Durum("⚠ " + ex.Message, Color.DarkOrange);
+            }
+        }
+
+        // ================= Geçmiş =================
+
+        private void GecmisiYukle()
+        {
+            try
+            {
+                bool vardi = gecmis.Yukle();
+                Durum(vardi
+                        ? $"Hazır. Geçmişten {gecmis.Kayitlar.Count} çeviri yüklendi."
+                        : "Hazır. Metni yazıp Çevir'e basın.",
+                      Color.SlateGray);
+            }
+            catch (InvalidDataException ex)
+            {
+                MessageBox.Show(ex.Message, "Geçmiş Dosyası Bozuk", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Durum("Bozuk geçmiş dosyası yedeklendi, boş geçmişle devam ediliyor.", Color.DarkOrange);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Durum("✖ Geçmiş yüklenemedi: " + ex.Message, Color.Firebrick);
+            }
+
+            GecmisListesiniYenile();
+        }
+
+        private bool GecmisiKaydet()
+        {
+            try
+            {
+                gecmis.Kaydet();
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return false;   // çeviri yine gösterilir, sadece geçmiş kaydedilemez
+            }
+        }
+
+        private void GecmisListesiniYenile()
+        {
+            lstGecmis.Items.Clear();
+            foreach (var kayit in gecmis.EnYenidenEskiye())
+                lstGecmis.Items.Add(kayit);
+
+            grpGecmis.Text = $"Çeviri Geçmişi ({gecmis.Kayitlar.Count})";
+        }
+
+        private void GecmistenAc()
+        {
+            if (lstGecmis.SelectedItem is not CeviriKaydi kayit)
+                return;
+
+            var kaynak = Dil.Bul(kayit.KaynakKod);
+            var hedef = Dil.Bul(kayit.HedefKod);
+            if (kaynak != null) cmbKaynak.SelectedItem = kaynak;
+            if (hedef != null) cmbHedef.SelectedItem = hedef;
+
+            txtKaynak.Text = kayit.KaynakMetin;
+            txtHedef.Text = kayit.CeviriMetni;
+            Durum($"Geçmişten açıldı ({kayit.Zaman:dd.MM.yyyy HH:mm}).", Color.SlateGray);
+        }
+
+        private void GecmisiTemizle()
+        {
+            if (gecmis.Kayitlar.Count == 0)
+            {
+                Durum("Geçmiş zaten boş.", Color.SlateGray);
+                return;
+            }
+
+            var cevap = MessageBox.Show("Tüm çeviri geçmişi silinsin mi?", "Onay",
+                                        MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (cevap != DialogResult.Yes)
+                return;
+
+            gecmis.Temizle();
+            GecmisiKaydet();
+            GecmisListesiniYenile();
+            Durum("Geçmiş temizlendi.", Color.SlateGray);
+        }
+
+        // ================= Yardımcılar =================
 
         private void Durum(string mesaj, Color renk)
         {
             lblDurum.Text = mesaj;
             lblDurum.BackColor = renk;
+        }
+
+        private void RunOnUi(Action action)
+        {
+            if (InvokeRequired)
+                BeginInvoke(action);
+            else
+                action();
         }
     }
 }

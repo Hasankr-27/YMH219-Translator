@@ -29,5 +29,7 @@
             new Dil("ar", "Arapça"),
             new Dil("ja", "Japonca")
         };
+        // Koda göre dili bulur (geçmişten açarken lazım)
+        public static Dil? Bul(string kod) => Tumu.FirstOrDefault(d => d.Kod == kod);
     }
 }
